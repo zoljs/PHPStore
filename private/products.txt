@@ -1,0 +1,4 @@
+1|Logitech Mouse|12000
+2|Mechanical Keyboard|25000
+3|Full HD Monitor|45000
+4|USB-C Hub|8000
