@@ -1,5 +1,6 @@
 <?php
-    function renderAlert($type, $messages = []) {
+    function renderAlert($type, $messages = []): string
+    {
         if (empty($messages)) return "";
 
         ob_start(); ?>

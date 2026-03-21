@@ -1,54 +1,26 @@
 <?php
-
     session_start();
-    include 'components/alert.php';
-    if (!isset($_SESSION['is_logged_in']) || $_SESSION['is_logged_in'] !== true) {
-        header('Location: login.php');
-        exit;
-    }
 
-    // A layouthoz kell puffer
+    // error_reporting(E_ALL);
+    // ini_set('display_errors', '1');
+
+    require_once __DIR__ . '/../src/helpers/auth.php';
+    require_once __DIR__ . '/../src/helpers/products.php';
+    require_once __DIR__ . '/../src/helpers/coupons.php';
+    require_once __DIR__ . '/../views/components/alert.php';
+    require_once __DIR__ . '/../src/models/Product.php';
+    require_once __DIR__ . '/../src/models/Coupon.php';
+
+    requireLogin();
+
     ob_start();
-
-    $products = [];
-    $product_file = '../private/products.txt';
 
     $name = '';
     $email = '';
     $phone = '';
 
-    $coupons = [];
-    $coupon_file = '../private/coupons.txt';
-
-    if (file_exists($product_file)) {
-        $lines = file($product_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-
-        foreach ($lines as $line) {
-            if (empty(trim($line))) continue;
-
-            list($product_id, $product_name, $product_price) = explode('|', $line);
-
-            $products[$product_id] = [
-                    'name' => $product_name,
-                    'price' => (int)$product_price
-            ];
-        }
-    }
-
-    if (file_exists($coupon_file)) {
-        $lines = file($coupon_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-
-        foreach ($lines as $line) {
-            if (empty(trim($line))) continue;
-
-            list($coupon_code, $coupon_discount, $coupon_limit) = explode('|', $line);
-
-            $coupons[$coupon_code] = [
-                    'discount' => (int)$coupon_discount,
-                    'limit' => (int)$coupon_limit
-            ];
-        }
-    }
+    $products = loadProducts('../private/products.txt');
+    $coupons = loadCoupons('../private/coupons.txt');
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $name = trim($_POST['name'] ?? '');
@@ -83,10 +55,10 @@
         if (!empty($coupon_code)) {
             if (!isset($coupons[$coupon_code])) {
                 $errors[] = "Érvénytelen kupon!";
-            } elseif ($coupons[$coupon_code]['limit'] <= 0) {
+            } elseif (!$coupons[$coupon_code]->isAvailable()) {
                 $errors[] = "Ez a kupon már nem használható!";
             } else {
-                $applied_discount = $coupons[$coupon_code]['discount'];
+                $applied_discount = $coupons[$coupon_code]->getDiscount();
             }
         }
 
@@ -96,17 +68,20 @@
             $total_sum = 0;
             $final_total = 0;
 
-            // Simán lehetne ez a benti foreachben, de akkor kimaradna egy hibalehetőség.
             foreach ($quantities as $id => $qty) {
-                $qty = (int)$qty;
+                $qty = (int) $qty;
 
-                if (isset($products[$id]) && $qty > 0 && $qty <= 100)
+                if (!isset($products[$id])) {
+                    continue;
+                }
+
+                if ($qty > 0 && $qty <= 100) {
                     $ordered_items[$id] = $qty;
-
-                $total_sum += $products[$id]['price'] * $qty;
+                    $total_sum += $products[$id]->getPrice() * $qty;
+                }
             }
 
-            if (empty($ordered_items) && empty($errors)) {
+            if (empty($ordered_items)) {
                 $errors[] = "Üres rendelést nem lehet leadni!";
             }
 
@@ -117,18 +92,13 @@
                 // Kupon limit csökkentés
                 if ($applied_discount > 0) {
                     // Memóriában levonjuk a limitet
-                    $coupons[$coupon_code]['limit']--;
+                    $coupons[$coupon_code]->decreaseLimit();
                     // Kedvezményes ár
                     $final_total = $total_sum * (1 - ($applied_discount / 100));
                     $coupon_info_text = "Használt kupon: $coupon_code (-$applied_discount%)\n";
 
                     // Mentsük a fájlt
-                    $new_coupon_data = "";
-                    foreach ($coupons as $code => $data) {
-                        $new_coupon_data .= "$code|{$data['discount']}|{$data['limit']}\n";
-                    }
-
-                    file_put_contents($coupon_file, $new_coupon_data);
+                    saveCoupons('../private/coupons.txt', $coupons);
                 }
 
                 $content = "RENDELÉSI Azonosító: #$order_id\n";
@@ -141,7 +111,7 @@
                 $content .= "Rendelt termékek:\n";
 
                 foreach ($ordered_items as $id => $qty) {
-                    $content .= "- " . $products[$id]['name'] . ": $qty db (" . ($products[$id]['price'] * $qty) . " Ft)\n";
+                    $content .= "- " . $products[$id]->getName() . ": $qty db (" . ($products[$id]->getPrice() * $qty) . " Ft)\n";
                 }
 
                 $content .= "---------------------------\n";
@@ -152,7 +122,7 @@
                 $content .= "FIZETENDŐ ÖSSZESEN: $final_total Ft\n";
 
                 $save_path = '../private/' . $order_id . '.txt';
-                file_put_contents("$save_path", $content);
+                file_put_contents("$save_path", $content, LOCK_EX);
 
                 $_SESSION['success_order'] = ["Sikeres rendelés! Azonosító: #$order_id"];
 
@@ -167,7 +137,7 @@
         }
     }
 ?>
-<div class="w-full max-w-3xl bg-white shadow-xl rounded-2xl overflow-hidden">
+<div class="w-full max-w-3xl bg-white shadow-xl overflow-hidden">
 
     <div class="bg-slate-900 p-8 text-white flex justify-between items-center">
         <div>
@@ -176,16 +146,16 @@
     </div>
 
     <div class="p-8">
-        <?php if (!empty($errors)) echo renderAlert('error', $errors); ?>
+        <?php if (!empty($errors)) echo renderAlert(type: 'error', messages: $errors); ?>
 
         <?php if (isset($_SESSION['success_order'])) {
-            echo renderAlert('success', $_SESSION['success_order']);
+            echo renderAlert(type: 'success', messages: $_SESSION['success_order']);
             unset($_SESSION['success_order']);
         } ?>
 
         <form action="" method="POST" class="space-y-8">
 
-            <div class="overflow-x-auto rounded-lg border border-slate-200">
+            <div class="overflow-x-auto border border-slate-200">
                 <table class="w-full text-left border-collapse">
                     <thead class="bg-slate-50 border-b border-slate-200">
                     <tr>
@@ -213,24 +183,25 @@
                                     // Megkeressük a termék adatait a beolvasott listából az ID alapján
                                     $item = $products[$product_id] ?? null;
 
-                                    $total_cart_sum += $qty_in_session * $item['price'];
                                     if (!$item) continue;
+
+                                    $total_cart_sum += $qty_in_session * $item->getPrice();
                                 ?>
 
                                 <tr class="hover:bg-slate-50 transition-colors">
                                     <td class="px-6 py-4 font-medium">
                                         <label for="qty[<?= $product_id ?>]">
-                                            <?= $item['name'] ?>
+                                            <?= htmlspecialchars($item->getName(), ENT_QUOTES, 'UTF-8') ?>
                                         </label>
                                     </td>
-                                    <td class="px-6 py-4 text-slate-500"><?= number_format($item['price'], 0, '', ' ') ?> Ft</td>
+                                    <td class="px-6 py-4 text-slate-500"><?= number_format($item->getPrice(), 0, '', ' ') ?> Ft</td>
                                     <td class="px-6 py-4 text-center flex justify-self-end">
                                         <input type="number"
                                                name="qty[<?= $product_id ?>]"
                                                id="qty[<?= $product_id ?>]"
                                                value="<?= $_POST['qty'][$product_id] ?? $qty_in_session ?>"
                                                min="0" max="100"
-                                               class="w-20 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                                               class="w-20 border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                                                onchange="updateQty('<?= $product_id ?>', this.value)"
                                         >
                                     </td>
@@ -262,7 +233,7 @@
                 </table>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50 p-6 rounded-xl border border-slate-200">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-50 p-6 border border-slate-200">
                 <div class="col-span-1 md:col-span-2">
                     <h3 class="text-lg font-semibold border-b border-slate-200 pb-2 mb-4">Vevő adatai</h3>
                 </div>
@@ -270,13 +241,13 @@
                 <div class="space-y-2">
                     <label for="name" class="text-sm font-medium text-slate-700">Név</label>
                     <input type="text" name="name" id="name" value="<?= htmlspecialchars($name ?? '') ?>"
-                           class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100" placeholder="Mikorka Kálmán">
+                           class="w-full border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100" placeholder="Mikorka Kálmán">
                 </div>
 
                 <div class="space-y-2">
                     <label for="email" class="text-sm font-medium text-slate-700">Email</label>
                     <input type="email" name="email" id="email" value="<?= htmlspecialchars($email ?? '') ?>"
-                           class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100" placeholder="nev@pelda.hu">
+                           class="w-full border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100" placeholder="nev@pelda.hu">
                 </div>
 
                 <div class="space-y-2 col-span-1 md:col-span-2">
@@ -284,19 +255,19 @@
                     <div class="relative">
                         <span class="absolute left-4 top-2.5 text-slate-400">+</span>
                         <input type="text" name="phone" id="phone" value="<?= htmlspecialchars($phone ?? '') ?>"
-                               class="pl-8 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100" placeholder="36 30 123 4567">
+                               class="pl-8 w-full border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100" placeholder="36 30 123 4567">
                     </div>
                 </div>
 
                 <div class="space-y-2">
                     <label for="coupon" class="text-sm font-medium text-slate-700">Kuponkód (opcionális)</label>
                     <input type="text" name="coupon" id="coupon" value="<?= htmlspecialchars($_POST['coupon'] ?? '') ?>"
-                           class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                           class="w-full border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
                            placeholder="PL: FREE10">
                 </div>
             </div>
 
-            <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-4 px-6 rounded-xl transition duration-200 shadow-lg transform hover:-translate-y-1 active:scale-95">
+            <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-4 px-6 transition duration-200 shadow-lg transform hover:-translate-y-1 active:scale-95">
                 Rendelés leadása
             </button>
         </form>
@@ -308,7 +279,7 @@
 
     $title = "Kosár | PHPStore";
 
-    include 'layout.php';
+    require_once 'layout.php';
 ?>
 
 <script>

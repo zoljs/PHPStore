@@ -1,9 +1,10 @@
 <?php
     session_start();
 
-    include 'components/alert.php';
+    require_once __DIR__ . '/../src/helpers/auth.php';
+    require_once __DIR__ . '/../views/components/alert.php';
 
-    if (isset($_SESSION['is_logged_in']) || $_SESSION['is_logged_in'] === true) {
+    if (isLoggedIn()) {
         header('Location: index.php');
         exit;
     }
@@ -24,14 +25,13 @@
             $_SESSION['user_name'] = $user;
 
             header('Location: index.php');
-        } else {
-            $_SESSION['login_error'] = ['Hibás jelszó vagy felhasználónév!'];
-            header('Location: login.php');
+            exit;
         }
+
+        $_SESSION['login_error'] = ['Hibás jelszó vagy felhasználónév!'];
+        header('Location: login.php');
         exit;
     }
-
-
 ?>
 
 <!doctype html>
@@ -57,7 +57,7 @@
         </div>
 
         <?php if(isset($_SESSION['login_error'])) {
-            echo renderAlert('error', $_SESSION['login_error']);
+            echo renderAlert(type: 'error', messages: $_SESSION['login_error']);
             unset($_SESSION['login_error']);
         } ?>
 
